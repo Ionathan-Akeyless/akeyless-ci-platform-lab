@@ -1,0 +1,90 @@
+name: Akeyless production environment lab
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Select the protected job or the comparison job
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AKEYLESS_API_URL: https://unified.id-aws.cs.akeyless.fans/api/v2
+
+jobs:
+  production:
+    name: Read through the production environment
+    if: ${{ inputs.mode == 'production' }}
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps: &read_steps
+      - name: Authenticate to Akeyless
+        id: login
+        uses: akeyless-community/akeyless-github-action@v1.1.5
+        with:
+          access-id: ${{ vars.AKEYLESS_ACCESS_ID }}
+          access-type: jwt
+          api-url: ${{ env.AKEYLESS_API_URL }}
+          export-secrets-to-outputs: 'true'
+          export-secrets-to-environment: 'false'
+
+      - name: Show claims for this session
+        shell: bash
+        env:
+          AKEYLESS_TOKEN: ${{ steps.login.outputs.token }}
+        run: |
+          set -euo pipefail
+
+          jq -n '{token: env.AKEYLESS_TOKEN}' |
+            curl --silent --show-error --fail \
+              --header 'Content-Type: application/json' \
+              --data-binary @- \
+              "$AKEYLESS_API_URL/describe-sub-claims" |
+            jq -e '.sub_claims | {
+              repository_id,
+              ref,
+              job_workflow_ref,
+              job_workflow_sha,
+              has_environment: has("environment"),
+              environment,
+              sub,
+              run_id,
+              run_attempt
+            }'
+
+      - name: Fetch the production test secret
+        id: fetch
+        uses: akeyless-community/akeyless-github-action@v1.1.5
+        with:
+          token: ${{ steps.login.outputs.token }}
+          api-url: ${{ env.AKEYLESS_API_URL }}
+          static-secrets: |
+            - name: "/jfrog/prod-environment-check"
+              output-name: "lab_secret"
+          export-secrets-to-outputs: 'true'
+          export-secrets-to-environment: 'false'
+
+      - name: Confirm the expected dummy secret was fetched
+        shell: bash
+        env:
+          LAB_SECRET: ${{ steps.fetch.outputs.lab_secret }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$LAB_SECRET" != 'prod-environment-lab-ok' ]]; then
+            echo "::error::The expected dummy secret was not returned."
+            exit 1
+          fi
+
+          echo "PASS: fetched /jfrog/prod-environment-check."
+
+  no-environment:
+    name: Read without a GitHub environment
+    if: ${{ inputs.mode == 'no-environment' }}
+    runs-on: ubuntu-latest
+    steps: *read_steps
